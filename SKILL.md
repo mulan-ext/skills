@@ -1,115 +1,202 @@
 ---
 name: mulan-skill
-description: Mulan Go 微服务框架 API 文档与最佳实践。当需要基于 webx-ez/webx-template 进行 Go 微服务开发时使用此技能。涵盖：(1) mulan 核心库（app、web、db、rdb、rsp、req）(2) mulan-auth 认证扩展（ApiKey、Session、Token）(3) mulan-captcha 验证码 (4) mulan-dbx 多驱动数据库 (5) mulan-heartbeat 心跳检测 (6) mulan-log 日志扩展 (7) mulan-passwd 密码工具。优先使用框架提供的功能，避免重复实现。
+description: Mulan Go 微服务框架总入口与最佳实践。当需要基于 Mulan 生态开发 Go 微服务时使用。涵盖：`mulan`、`mulan-web`、`mulan-rdb`、`mulan-req`、`mulan-rsp`、`mulan-auth`、`mulan-captcha`、`mulan-dbx`、`mulan-heartbeat`、`mulan-log`、`mulan-passwd`、`webx-ez`。
 ---
 
 # Mulan 微服务框架
 
-Go 语言微服务开发生态系统，采用 monorepo 结构。
+Mulan 是一个 Go 微服务开发生态，采用 monorepo 结构。  
+本文件作为总入口，只放导航、组合建议和统一约定；具体 API 请直接查看各模块文档。
 
 ## 核心原则
 
-1. **优先使用框架功能** - 检查 mulan 及扩展库是否已提供所需功能
-2. **遵循分层架构** - Handler → Biz → Repo → Model
-3. **统一响应格式** - 使用 `rsp` 包返回标准响应
-4. **结构化日志** - 使用 zap，携带 requestid
+1. 优先使用框架已有能力，避免重复封装
+2. 遵循分层结构：`Handler -> Biz -> Repo -> DB/Redis`
+3. Handler 层统一用 `req` 收参、`rsp` 返回
+4. 全链路使用结构化日志，并带上 `requestid`
+5. 数据访问统一带 `ctx`
 
-## 快速参考
+## 核心模块
 
-### 响应格式
-```go
-import "github.com/virzz/mulan/rsp"
+### `mulan`
 
-c.JSON(200, rsp.S(data))           // 成功返回数据
-c.JSON(200, rsp.OK())              // 空成功
-c.JSON(200, rsp.Item(total, list)) // 列表响应
-c.JSON(400, rsp.E(apperr.ParamErr))// 业务错误
-c.JSON(500, rsp.C(err))            // 内部错误（自动记录日志）
-```
+应用启动框架，负责：
 
-### 请求绑定
-```go
-import "github.com/virzz/mulan/req"
+- 应用元信息 `Meta`
+- 命令行入口
+- 配置加载
+- 环境变量绑定
+- 生命周期管理
+- 优雅退出
 
-var _req CreateReq
-if err := req.Bind(c, &_req); err != nil {
-    c.AbortWithStatusJSON(400, rsp.E(apperr.ParamInvalid.WithError(err)))
-    return
-}
-```
+文档：`references/mulan.md`
 
-### 认证（Session）
-```go
-import "github.com/virzz/mulan-auth/token"
+### `mulan-web`
 
-// 初始化
-r.Use(token.Init("session", token.NewMemStore()))
+HTTP 服务封装，基于 `gin`，内置：
 
-// 登录时设置
-sess := token.Default(c)
-sess.SetID(user.ID).SetAccount(user.Account).SetRoles(roles)
-sess.Save()
+- `requestid`
+- `zap` 日志中间件
+- `recovery`
+- `/health`
+- `/version`
+- `/metrics`
+- `pprof`
 
-// 保护路由
-r.Use(token.AuthMW())
-r.Use(token.RoleMW("admin"))
-```
+文档：`references/mulan-web.md`
 
-### 密码处理
-```go
-import "github.com/virzz/mulan-passwd/passwd"
+### `mulan-rdb`
 
-hash := passwd.Encrypt(password)     // 加密
-ok := passwd.Verify(hash, password)  // 验证
-```
+Redis 封装，提供：
 
-## 模块详细文档
+- Redis 配置结构
+- 快速创建客户端
+- 调试 Hook
+- `redis.Nil` 别名
 
-根据需要加载对应模块的详细 API 文档：
+文档：`references/mulan-rdb.md`
 
-- **核心库** (app/web/db/rdb/rsp/req): 见 [references/mulan-core.md](references/mulan-core.md)
-- **认证扩展** (apikey/token/session): 见 [references/mulan-auth.md](references/mulan-auth.md)
-- **验证码**: 见 [references/mulan-captcha.md](references/mulan-captcha.md)
-- **多驱动数据库**: 见 [references/mulan-dbx.md](references/mulan-dbx.md)
-- **心跳检测**: 见 [references/mulan-heartbeat.md](references/mulan-heartbeat.md)
-- **日志扩展**: 见 [references/mulan-log.md](references/mulan-log.md)
-- **密码工具**: 见 [references/mulan-passwd.md](references/mulan-passwd.md)
-- **项目模板**: 见 [references/webx-ez.md](references/webx-ez.md)
+### `mulan-req`
 
-## Handler 模板
+请求绑定扩展，适合 Handler 层：
 
-```go
-func (h *Handler) HandleCreate(c *gin.Context) {
-    logger := zap.L().With(zap.String("requestid", requestid.Get(c)))
+- 统一绑定 path / body / query
+- 默认值处理
+- 参数校验
+- `Bind`
+- `ShouldBind`
 
-    var _req CreateReq
-    if err := req.Bind(c, &_req); err != nil {
-        logger.Error("Failed to bind", zap.Error(err))
-        c.AbortWithStatusJSON(400, rsp.E(apperr.ParamInvalid.WithError(err)))
-        return
-    }
+文档：`references/mulan-req.md`
 
-    ctx := c.Request.Context()
-    result, err := biz.Create(ctx, logger, _req.To())
-    if err != nil {
-        c.AbortWithStatusJSON(500, rsp.E(err))
-        return
-    }
+### `mulan-rsp`
 
-    c.JSON(200, rsp.S(result))
-}
-```
+统一响应结构，适合 API 返回：
 
-## 错误处理分层
+- 成功响应
+- 错误响应
+- 列表响应
+- 内部错误屏蔽
+- 业务错误码
 
-| 层级 | 处理方式 | 示例 |
-|------|---------|------|
-| Repo | `errors.WithStack(err)` | 保留调用栈，不记录日志 |
-| Biz | 记录日志 + 返回 `apperr.*` | `return apperr.NotFound` |
-| Handler | `rsp.E(err)` | 统一格式返回 |
+文档：`references/mulan-rsp.md`
+
+## 扩展模块
+
+- `mulan-auth`：认证扩展  
+  文档：`references/mulan-auth.md`
+- `mulan-captcha`：验证码扩展  
+  文档：`references/mulan-captcha.md`
+- `mulan-dbx`：多驱动数据库扩展  
+  文档：`references/mulan-dbx.md`
+- `mulan-heartbeat`：心跳检测扩展  
+  文档：`references/mulan-heartbeat.md`
+- `mulan-log`：日志扩展  
+  文档：`references/mulan-log.md`
+- `mulan-passwd`：密码工具扩展  
+  文档：`references/mulan-passwd.md`
+- `webx-ez`：项目模板  
+  文档：`references/webx-ez.md`
+
+## 推荐查看顺序
+
+如果你在开发标准 HTTP 微服务，建议按这个顺序看：
+
+1. `references/mulan.md`
+2. `references/mulan-web.md`
+3. `references/mulan-req.md`
+4. `references/mulan-rsp.md`
+5. `references/mulan-rdb.md`
+
+如果要接认证、验证码、日志、多数据库，再继续看对应扩展文档。
+
+## 常见组合
+
+### HTTP 服务启动
+
+- `mulan`
+- `mulan-web`
+
+### Handler 参数处理
+
+- `mulan-req`
+- `mulan-rsp`
+
+### Redis 接入
+
+- `mulan-rdb`
+
+### 常见完整组合
+
+- `mulan`
+- `mulan-web`
+- `mulan-req`
+- `mulan-rsp`
+- `mulan-rdb`
+
+## 分层约定
+
+### Handler
+
+职责：
+
+- 收参
+- 校验
+- 调用 Biz
+- 返回统一响应
+
+建议：
+
+- 优先使用 `req.Bind(...)`
+- 返回优先使用 `rsp.S(...)`、`rsp.OK()`、`rsp.E(...)`
+
+### Biz
+
+职责：
+
+- 业务逻辑
+- 事务控制
+- 错误转换
+- 记录业务日志
+
+### Repo
+
+职责：
+
+- 数据访问
+- 只处理 CRUD 和查询拼装
+- 返回带调用栈的错误，不直接记录业务日志
+
+### DB / Redis
+
+职责：
+
+- 底层存储
+- 保持连接与读写能力简单清晰
+
+## 错误处理约定
+
+- Repo 层：返回带栈错误，保留现场，不记录业务日志
+- Biz 层：记录日志，转换成业务错误
+- Handler 层：统一通过 `rsp.E(err)` 返回
 
 ## 命名约定
 
-- 请求 DTO：`{Entity}{Action}Req`（如 `UserCreateReq`）
-- 响应 DTO：`{Entity}Item`（如 `UserItem`）
-- Data 层：提供 `From(model)` 和 `To() model` 转换方法
+- 请求 DTO：`{Entity}{Action}Req`
+- 响应 DTO：`{Entity}Item`
+- Data 层：提供 `From(model)` 和 `To()` 转换方法
+
+## 开发建议
+
+1. 不重复造轮子，先查 Mulan 生态是否已有能力
+2. HTTP 服务统一通过 `web.New(...)` 构建
+3. Redis 客户端统一通过 `rdb.New(...)` 创建
+4. 保持 Handler 薄、Biz 厚、Repo 专注数据访问
+5. 示例代码以对应模块文档为准，本页不重复展开
+
+## 快速跳转
+
+- 启动应用：`references/mulan.md`
+- 注册 HTTP 路由：`references/mulan-web.md`
+- 绑定请求参数：`references/mulan-req.md`
+- 返回统一响应：`references/mulan-rsp.md`
+- 创建 Redis 客户端：`references/mulan-rdb.md`
