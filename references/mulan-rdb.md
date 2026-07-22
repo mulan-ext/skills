@@ -304,4 +304,23 @@ app:rate_limit:login:ip:127.0.0.1
 
 ```go
 val, err := client.Get(ctx, key).Result()
-switch
+switch {
+case err == nil:
+	// 使用 val
+case errors.Is(err, rdb.Nil):
+	// key 不存在，按缓存未命中处理
+default:
+	return err
+}
+```
+
+`rdb.Nil` 是 `redis.Nil` 的别名。缓存未命中与连接、超时等系统错误必须分开处理。
+
+---
+
+## 小结
+
+- `rdb.New` 创建并 Ping 单节点 Redis 客户端
+- `Config` 管理地址、密码、DB 与 Debug Hook
+- 客户端应全局复用，所有命令传入调用链 `ctx`
+- 缓存未命中使用 `errors.Is(err, rdb.Nil)` 判断

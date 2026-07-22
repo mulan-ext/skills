@@ -1,343 +1,188 @@
 # Mulan Captcha - 验证码
 
-`mulan-captcha` 提供验证码生成与校验能力。  
-当前默认使用**算式验证码**，也支持随机字符验证码。
+`mulan-captcha` 提供带内存缓存、过期控制和一次性校验的图片验证码。默认全局实例是两位数算式验证码。
 
-## 安装
+## 安装与导入
 
 ```bash
 go get github.com/mulan-ext/captcha
 ```
 
-## 导入
-
-常用导入方式：
-
 ```go
-import "github.com/mulan-ext/captcha"
-import "github.com/mulan-ext/captcha/core"
-import "github.com/mulan-ext/captcha/equation"
-import "github.com/mulan-ext/captcha/random"
+import (
+	"github.com/mulan-ext/captcha"
+	"github.com/mulan-ext/captcha/core"
+	"github.com/mulan-ext/captcha/equation"
+	"github.com/mulan-ext/captcha/random"
+)
 ```
-
-## 模块说明
-
-- `captcha`：对外统一入口
-- `core`：核心接口定义
-- `equation`：算式验证码
-- `random`：随机字符验证码
-
----
 
 ## 核心接口
 
-### `core.ICaptcha`
-
 ```go
 type ICaptcha interface {
-	Draw() (id string, data *Data, img image.Image)
-	Create() (id, result string, img image.Image)
-	CreateBytes() (id, result string, buf []byte, err error)
-	CreateB64() (id, result, data string, err error)
+	Get(id string) (*Data, bool)
+	Remove(id string)
 	Check(id, code string) (bool, error)
+	Draw() (string, *Data, image.Image)
+	Create() (string, string, image.Image)
+	CreateBytes() (string, string, []byte, error)
+	CreateB64() (string, string, string, error)
+}
+
+type Data struct {
+	Content string
+	Result  string
+	Expire  int64
 }
 ```
 
-说明：
+`Check` 行为：
 
-- `Create()`：返回图片对象
-- `CreateBytes()`：返回 PNG 二进制
-- `CreateB64()`：返回 base64 图片字符串
-- `Check()`：校验验证码
+- 正确：返回 `true, nil`，并删除该验证码
+- 已过期：删除该验证码，返回 `core.ErrCodeExpired`
+- ID 不存在或答案错误：返回 `core.ErrCodeInvalid`
 
----
-
-## 对外 API
-
-### 设置全局验证码实例
+## 全局入口
 
 ```go
-captcha.SetGlobal(m core.ICaptcha)
+func SetGlobal(m core.ICaptcha)
+func Create() (id, result string, img image.Image)
+func CreateBytes() (id, result string, buf []byte, err error)
+func CreateB64() (id, result, data string, err error)
+func Check(id, code string) (bool, error)
 ```
 
-默认全局实例是：
+`SetGlobal` 与全局创建、校验操作可并发使用。全局实例替换由读写锁保护。
+
+默认实例：
 
 ```go
 equation.NewEquation(2)
 ```
 
-也就是默认使用**难度 2 的算式验证码**。
-
----
-
-### 生成验证码
-
-```go
-captcha.Create() (id, result string, img image.Image)
-captcha.CreateBytes() (id, result string, buf []byte, err error)
-captcha.CreateB64() (id, result, data string, err error)
-```
-
-说明：
-
-- `id`：验证码 ID
-- `result`：正确答案
-- `img` / `buf` / `data`：图片内容
-
----
-
-### 校验验证码
-
-```go
-captcha.Check(id, code string) (bool, error)
-```
-
----
-
 ## 内置实现
 
-## 1. 算式验证码
+### 算式验证码
 
 ```go
-equation.NewEquation(difficulty int) core.ICaptcha
+func equation.NewEquation(bit int, opts ...core.Option) *equation.Equation
 ```
 
-说明：
-
-- `difficulty` 越大，题目通常越复杂
-- 适合登录、注册、人机校验场景
-
-示例：
+`bit` 必须大于 0，表示参与运算数字的位数。
 
 ```go
-captcha.SetGlobal(equation.NewEquation(2))
+captcha.SetGlobal(equation.NewEquation(
+	2,
+	core.WithExpire(300),
+	core.WithSize(128, 52),
+))
 ```
 
----
-
-## 2. 随机字符验证码
+### 随机字符验证码
 
 ```go
-random.NewRandom() core.ICaptcha
+func random.NewRandom(
+	count int,
+	letterType random.LetterType,
+	opts ...core.Option,
+) *random.Random
 ```
 
-示例：
+`count <= 0` 时按 6 个字符处理。当前版本应传入非零字符集，例如：
 
 ```go
-captcha.SetGlobal(random.NewRandom())
+captcha.SetGlobal(random.NewRandom(
+	6,
+	random.LetterLower|random.LetterUpper,
+))
 ```
 
----
+不要单独传 `random.LetterDigits`：当前代码中它是零值，不能启用数字字符集。
 
-## 快速开始
-
-## 1. 使用默认全局实例
+### 可选项
 
 ```go
-package main
+core.WithGenerator(generator)
+core.WithSize(width, height)
+core.WithBackground(color)
+core.WithFront(color)
+core.WithExpire(seconds)
+core.WithLine(count)
+core.WithPoint(count)
+core.WithFontSize(size)
+core.WithFont(face, size)
+core.WithFontName(name, size, dpi)
+core.WithFontByte(buf, size, dpi)
+```
 
-import (
-	"fmt"
+默认过期时间为 300 秒。过期项在绘制新验证码时按需清理，清理节流为每分钟最多一次；没有常驻清理 goroutine。
 
-	"github.com/mulan-ext/captcha"
-)
+## Gin 接入
 
-func main() {
-	id, result, data, err := captcha.CreateB64()
-	if err != nil {
-		panic(err)
-	}
+生成接口只返回 `id` 和图片。`result` 用于服务端调试，不应发给客户端，也无需另存到 Session 或 Redis；验证码实例已经保存答案。
 
-	fmt.Println("id:", id)
-	fmt.Println("result:", result)
-	fmt.Println("image:", data[:32])
+```go
+type CaptchaRsp struct {
+	ID    string `json:"id"`
+	Image string `json:"image"`
 }
-```
 
----
-
-## 2. 在启动时切换为随机字符验证码
-
-```go
-package main
-
-import (
-	"github.com/mulan-ext/captcha"
-	"github.com/mulan-ext/captcha/random"
-)
-
-func main() {
-	captcha.SetGlobal(random.NewRandom())
-}
-```
-
----
-
-## 3. 校验验证码
-
-```go
-ok, err := captcha.Check(id, userInput)
-if err != nil {
-	// 处理错误
-}
-if !ok {
-	// 验证失败
-}
-```
-
----
-
-## 在 Gin 接口中使用
-
-### 生成验证码接口
-
-```go
 func HandleCaptcha(c *gin.Context) {
-	id, result, data, err := captcha.CreateB64()
+	id, _, data, err := captcha.CreateB64()
 	if err != nil {
-		c.JSON(500, rsp.C(err))
+		c.JSON(http.StatusInternalServerError, rsp.C(err))
 		return
 	}
-
-	// 这里需要你自己保存答案
-	// 可放到 session、redis 或临时缓存中
-	_ = result
-
-	c.JSON(200, rsp.S(gin.H{
-		"captcha_id": id,
-		"image":      data,
-	}))
+	c.JSON(http.StatusOK, rsp.S(CaptchaRsp{ID: id, Image: data}))
 }
 ```
 
----
-
-### 验证验证码接口
+校验接口：
 
 ```go
 type VerifyReq struct {
-	CaptchaID string `json:"captcha_id" binding:"required"`
-	Code      string `json:"code" binding:"required"`
+	ID   string `json:"id" binding:"required"`
+	Code string `json:"code" binding:"required"`
 }
 
 func HandleVerify(c *gin.Context) {
-	var _req VerifyReq
-	if err := req.Bind(c, &_req); err != nil {
-		c.JSON(400, rsp.E(rsp.ErrParamInvalid.WithError(err)))
+	var input VerifyReq
+	if err := req.Bind(c, &input); err != nil {
+		c.JSON(http.StatusBadRequest, rsp.E(rsp.ErrParamInvalid.WithError(err)))
 		return
 	}
-
-	ok, err := captcha.Check(_req.CaptchaID, _req.Code)
-	if err != nil {
-		c.JSON(500, rsp.C(err))
+	ok, err := captcha.Check(input.ID, input.Code)
+	if err != nil || !ok {
+		c.JSON(http.StatusOK, rsp.E(rsp.CaptchaInvalid.WithMsg("验证码错误或已过期")))
 		return
 	}
-	if !ok {
-		c.JSON(400, rsp.M("验证码错误"))
-		return
-	}
-
-	c.JSON(200, rsp.OK())
+	c.JSON(http.StatusOK, rsp.OK())
 }
 ```
 
----
+需要限制暴力尝试时，在 Handler 外层增加按 IP、账号或设备维度的限流。错误答案不会立即删除验证码，正确或过期时才删除。
 
-## 与 Session / Redis 搭配
+## 实例隔离
 
-验证码答案通常需要自己保存。常见方式：
-
-- Session
-- Redis
-- 本地临时缓存
-
-例如用 Session：
+不同业务需要独立策略时，直接持有实例，不修改全局对象：
 
 ```go
-func HandleCaptcha(c *gin.Context) {
-	id, result, data, err := captcha.CreateB64()
-	if err != nil {
-		c.JSON(500, rsp.C(err))
-		return
-	}
+type AuthHandler struct {
+	captcha core.ICaptcha
+}
 
-	sess := session.Default(c)
-	sess.Set("captcha_id", id)
-	sess.Set("captcha_result", result)
-	if err := sess.Save(); err != nil {
-		c.JSON(500, rsp.C(err))
-		return
-	}
-
-	c.JSON(200, rsp.S(gin.H{
-		"captcha_id": id,
-		"image":      data,
-	}))
+func NewAuthHandler() *AuthHandler {
+	return &AuthHandler{captcha: equation.NewEquation(1)}
 }
 ```
 
-校验时：
+这种方式适合测试、不同有效期、不同图片尺寸或不同业务限流策略。
 
-```go
-func HandleLogin(c *gin.Context) {
-	var _req struct {
-		Code string `json:"code" binding:"required"`
-	}
+## 使用约束
 
-	if err := req.Bind(c, &_req); err != nil {
-		c.JSON(400, rsp.E(rsp.ErrParamInvalid.WithError(err)))
-		return
-	}
-
-	sess := session.Default(c)
-	expected, _ := sess.Get("captcha_result").(string)
-	if expected == "" || expected != _req.Code {
-		c.JSON(400, rsp.M("验证码错误"))
-		return
-	}
-
-	sess.Delete("captcha_id")
-	sess.Delete("captcha_result")
-
-	c.JSON(200, rsp.OK())
-}
-```
-
----
-
-## 返回格式建议
-
-在 Mulan 项目里建议这样返回：
-
-- 成功：`rsp.S(...)`、`rsp.OK()`
-- 参数错误：`rsp.E(rsp.ErrParamInvalid.WithError(err))`
-- 内部错误：`rsp.C(err)`
-
----
-
-## 使用建议
-
-- 默认优先用算式验证码
-- 验证成功后及时清理验证码答案
-- 不要把正确答案直接返回前端
-- 验证码有效期建议交给 Session 或 Redis 控制
-- 登录、注册、找回密码等接口可按需启用
-
----
-
-## 小结
-
-如果你要在 Mulan 生态里接入验证码，常见流程是：
-
-1. 启动时设置验证码实现
-2. 调用 `captcha.CreateB64()` 生成验证码图片
-3. 把 `result` 保存到 Session / Redis
-4. 用户提交时调用 `captcha.Check(...)`，或与自己保存的答案比对
-5. 验证成功后清理验证码数据
-
-常用包：
-
-- `github.com/mulan-ext/captcha`
-- `github.com/mulan-ext/captcha/core`
-- `github.com/mulan-ext/captcha/equation`
-- `github.com/mulan-ext/captcha/random`
+- 不向客户端返回 `result`
+- 验证时使用同一实例生成的 `id`
+- 正确校验后无需再次 `Remove`
+- 多实例部署时，本地缓存互不共享；需要粘性路由，或在上层改造共享校验存储
+- 全局实例允许并发替换，但频繁替换会让旧实例中的未验证 ID 不再可达

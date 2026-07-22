@@ -166,6 +166,33 @@ dbx.DefaultConfig() *gorm.Config
 
 ---
 
+## 基础模型
+
+```go
+type Model struct {
+	ID        uint64    `gorm:"primaryKey;autoIncrement;column:id"`
+	UUID      uuid.UUID `gorm:"type:uuid;unique;column:uuid"`
+	CreatedAt int64     `gorm:"autoCreateTime;column:created_at"`
+	UpdatedAt int64     `gorm:"autoUpdateTime;column:updated_at"`
+}
+```
+
+`BeforeCreate` 在 UUID 为空时由应用生成 UUIDv7，失败时回退 UUIDv4。字段不再声明 PostgreSQL `gen_random_uuid()` 默认值，因此 SQLite、MySQL、PostgreSQL 使用相同生成路径。
+
+还提供：
+
+```go
+type StringSlice = datatypes.JSONSlice[string]
+
+type Modeler interface {
+	TableName() string
+	Defaults() []Modeler
+	GetID() uint64
+}
+```
+
+---
+
 ## 快速开始
 
 ### 1. 最简单用法

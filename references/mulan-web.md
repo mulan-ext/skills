@@ -7,7 +7,7 @@
 
 - HTTP API 服务
 - 带健康检查和版本信息的微服务
-- 统一接入请求日志、RequestID、Metrics、Pprof 的 Gin 服务
+- 统一接入请求日志、RequestID，并按需开启 Metrics、Pprof
 
 ## 安装
 
@@ -28,8 +28,8 @@ import "github.com/mulan-ext/web"
 - 自动注册：
   - `/health`
   - `/version`
-  - `/metrics`
-- 可选开启 `/pprof`
+- 可选开启 `/metrics`
+- 仅回环监听地址可选开启 `/pprof`
 - 自动接入：
   - Recovery
   - RequestID
@@ -51,6 +51,7 @@ type Config struct {
 	Port     int    `json:"port" yaml:"port"`
 	Debug    bool   `json:"debug" yaml:"debug"`
 	Pprof    bool   `json:"pprof" yaml:"pprof"`
+	Metrics  bool   `json:"metrics" yaml:"metrics"`
 }
 ```
 
@@ -63,7 +64,8 @@ type Config struct {
 | `Host` | 监听地址 |
 | `Port` | 监听端口 |
 | `Debug` | 是否开启 Gin Debug 模式 |
-| `Pprof` | 是否启用 Pprof |
+| `Pprof` | 是否注册 Pprof；仅 `localhost` 或回环 IP 生效 |
+| `Metrics` | 是否注册 `/metrics`；可在任意监听地址生效 |
 
 ### 配置方法
 
@@ -72,6 +74,7 @@ func FlagSet(defaultPort int) *pflag.FlagSet
 func (c *Config) FlagSet(defaultPort int) *pflag.FlagSet
 func (c *Config) Addr() string
 func (c *Config) GetEndpoint() string
+func (c *Config) WithMetrics(v bool) *Config
 ```
 
 ### 示例
@@ -83,6 +86,7 @@ cfg := &web.Config{
 	Prefix: "/api/v1",
 	Debug:  true,
 	Pprof:  false,
+	Metrics: true,
 }
 
 addr := cfg.Addr()           // 0.0.0.0:8080
@@ -163,17 +167,22 @@ func (s *Service) Engine() *gin.Engine
 - `requestid.New()`
 - `ginzap.GinzapWithConfig(...)`
 
-### 内置接口
+### 固定接口
 
 - `GET /version`
 - `GET /health`
-- `GET /metrics`
 
 ### 可选接口
 
-当 `Pprof = true` 时：
+当 `Metrics = true` 时：
+
+- `GET /metrics`
+
+当 `Pprof = true` 且 `Host` 为 `localhost`、`127.0.0.0/8` 或 `::1` 时：
 
 - `/pprof`
+
+非回环地址启用 `Pprof` 时不会注册路由，并记录警告。`Metrics` 不受该限制。
 
 ### 请求日志默认跳过路径
 
@@ -242,8 +251,6 @@ func ErrCodeHandler(c *gin.Context)
 package main
 
 import (
-	"context"
-
 	"github.com/gin-gonic/gin"
 	"github.com/mulan-ext/rsp"
 	"github.com/mulan-ext/web"
@@ -255,6 +262,7 @@ func main() {
 		Port:   8080,
 		Prefix: "/api",
 		Debug:  true,
+		Metrics: true,
 	}
 
 	info := &web.Info{
@@ -278,10 +286,10 @@ func main() {
 	if err := srv.Serve(); err != nil {
 		panic(err)
 	}
-
-	<-context.Background().Done()
 }
 ```
+
+`Serve()` 会阻塞，并直接返回 `ListenAndServe` 的监听错误；正常关闭产生的 `http.ErrServerClosed` 会转换为 `nil`。
 
 ---
 
@@ -422,7 +430,8 @@ if err := srv.Close(); err != nil {
 - 业务接口统一使用 `rsp` 返回响应
 - 日志里带上 `requestid`
 - API 路由统一放到 `Prefix` 下
-- 管理后台或调试环境再开启 `Pprof`
+- 只在回环监听器开启 `Pprof`
+- 按监控采集边界显式开启 `Metrics`
 - 生产环境关闭 `Debug`
 
 ---

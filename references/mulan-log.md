@@ -57,21 +57,34 @@ type Logger struct {
 
 ```go
 type Config struct {
-	Level    string   // 日志级别
-	Skip     int      // caller skip
-	JSON     bool     // 控制台是否输出 JSON
-	Adaptors []string // 适配器 DSN 列表
+	Level        string   `json:"level" yaml:"level"`
+	ConsoleLevel string   `json:"console_level" yaml:"consoleLevel"`
+	Mode         string   `json:"mode" yaml:"mode"`
+	Format       string   `json:"format" yaml:"format"`
+	Adaptors     []string `json:"adaptors" yaml:"adaptors"`
+	Skip         int      `json:"skip" yaml:"skip"`
+	JSON         bool     `json:"json" yaml:"json"`
 }
 ```
 
 字段说明：
 
-| 字段       | 说明                                          |
-| ---------- | --------------------------------------------- |
-| `Level`    | 日志级别，如 `debug`、`info`、`warn`、`error` |
-| `Skip`     | 调整调用层级，适合二次封装日志时使用          |
-| `JSON`     | 控制台输出是否使用 JSON                       |
-| `Adaptors` | 额外输出目标，使用 DSN 配置                   |
+| 字段 | 说明 |
+| --- | --- |
+| `Mode` | `local/dev/development/debug` 或 `server/prod/production` |
+| `Level` | 适配器默认级别；也是控制台级别的回退值 |
+| `ConsoleLevel` | 控制台独立级别；为空时继承 `Level` |
+| `Format` | 控制台格式：`console` 或 `json` |
+| `Adaptors` | 文件、HTTP 输出目标的 DSN 列表 |
+| `Skip` | 调整 caller 层级 |
+| `JSON` | 兼容旧配置；仅在 `Format` 为空时选择 JSON |
+
+解析规则：
+
+- `local` 默认 `debug + console`
+- `server` 默认 `info + json`
+- 未设置 `Mode` 时默认 `info + console`
+- DSN 的 `level` 可覆盖单个适配器级别
 
 ---
 
@@ -111,16 +124,17 @@ log.NewWithConfig(cfg *Config, name ...string) (*Logger, error)
 说明：
 
 - 可以自定义日志级别
-- 可以配置 JSON 控制台输出
+- 可以独立配置控制台级别与格式
 - 可以配置多个输出适配器
 - 会替换全局 logger
+- 无法解析或无法创建的单个适配器会被跳过；控制台输出仍然保留
 
 示例：
 
 ```go
 logger, err := log.NewWithConfig(&log.Config{
-	Level: "debug",
-	JSON:  false,
+	Mode:         "local",
+	ConsoleLevel: "debug",
 }, "my-service")
 if err != nil {
 	panic(err)
@@ -317,6 +331,7 @@ defer logger.Close()
 ```go
 func InitLogger() (*log.Logger, error) {
 	return log.NewWithConfig(&log.Config{
+		Mode:  "server",
 		Level: "info",
 		Adaptors: []string{
 			"file:///var/log/app/app.log?max-size=100m&max-backups=10&max-age=30d&compress=gzip",
@@ -386,8 +401,8 @@ func Create(ctx context.Context, logger *zap.Logger, data *CreateData) error {
 
 - 启动时只初始化一次 logger
 - 退出前记得 `defer logger.Close()`
-- 生产环境建议输出文件或 HTTP
-- 调试环境可保留控制台彩色输出
+- 生产环境使用 `Mode: "server"`，按需追加文件或 HTTP 适配器
+- 本地开发使用 `Mode: "local"` 保留彩色控制台输出
 - 不要把敏感信息直接写进日志
 - 错误日志尽量带上关键业务字段
 - 二次封装日志时可用 `Skip` 调整调用位置

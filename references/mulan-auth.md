@@ -1,9 +1,11 @@
 # Mulan Auth - 认证扩展
 
-`mulan-auth` 提供两类常用认证能力：
+`mulan-auth` 提供四类认证能力：
 
 - `apikey`：简单 API Key 鉴权
 - `session`：会话认证，支持内存、文件、Redis 存储
+- `oauth2`：Authorization Code + PKCE、state 校验、UserInfo、Session 映射
+- `oidc`：Discovery、ID Token/JWKS 校验、nonce、UserInfo、Session 映射
 
 适合用在：
 
@@ -11,6 +13,8 @@
 - 管理后台登录态
 - 基于 Cookie / Header 的登录认证
 - 需要角色判断的接口保护
+- 第三方 OAuth2 登录
+- 标准 OpenID Connect 单点登录
 
 ---
 
@@ -28,12 +32,21 @@ import "github.com/mulan-ext/auth/apikey"
 import "github.com/mulan-ext/auth/session"
 ```
 
+### OAuth2 / OIDC
+
+```go
+import "github.com/mulan-ext/auth/oauth2"
+import "github.com/mulan-ext/auth/oidc"
+```
+
 ---
 
 ## 目录
 
 1. `apikey` - API Key 鉴权
 2. `session` - 会话认证
+3. `oauth2` - 通用 OAuth2 授权码登录
+4. `oidc` - 带 ID Token 验证的 OIDC 登录
 
 ---
 
@@ -78,6 +91,8 @@ func Mw(cfg *Config) gin.HandlerFunc
 
 如果命中任意一个合法 Key，则放行；否则返回 `401`。
 
+如果 `Value` 和 `Values` 都为空，中间件会直接放行；不要把空配置当成已启用鉴权。
+
 ### 最小示例
 
 ```go
@@ -107,10 +122,35 @@ apikey.values
 
 - 自动创建 / 读取会话
 - 从 Header / Cookie 提取 token
+- 可配置为只接受 Header / Bearer token
 - 把用户信息写入当前请求上下文
 - 登录态校验
 - 角色校验
 - 多种存储驱动
+
+---
+
+## Session 配置
+
+```go
+type Config struct {
+	Name       string     `json:"name" yaml:"name"`
+	TTL        int        `json:"ttl" yaml:"ttl"`
+	Driver     string     `json:"driver" yaml:"driver"`
+	RDB        rdb.Config `json:"rdb" yaml:"rdb"`
+	Dir        string     `json:"dir" yaml:"dir"`
+	HeaderOnly bool       `json:"header_only" yaml:"header_only"`
+}
+```
+
+`TTL` 和各 Store 的 `maxAge` 单位均为秒。`HeaderOnly = true` 时：
+
+- 仍接受 `X-Token`、`X-Api-Key`、配置名、`X-{配置名}` 和 `Authorization: Bearer ...`
+- 不读取 Cookie
+- 返回 `X-Token`
+- 不写 `Set-Cookie`
+
+命令行开关是 `--session.header-only`；Viper 配置键通常使用 `session.header_only`，组合配置时需要注册别名。
 
 ---
 
@@ -182,9 +222,8 @@ sess.Clear() error
 - `Delete(key)`：删除指定扩展字段
 - `SetID / SetAccount / SetRoles`：设置用户身份信息
 - `Token()`：拿当前 token
-- 请求结束后，中间件会自动把 token 写回：
-  - Header：`X-Token`
-  - Cookie：`{name}`
+- 请求结束后中间件总会把 token 写到 `X-Token`
+- 非 Header-only 模式还会写 Cookie：`{name}`
 
 ---
 
@@ -245,7 +284,7 @@ type Data interface {
 func Mw(name string, store Store, data ...Data) gin.HandlerFunc
 ```
 
-适合你自己决定存储实现。
+适合你自己决定存储实现。该入口保持 Cookie 兼容，不读取 `Config.HeaderOnly`；纯 Header 模式必须使用 `Init(&Config{HeaderOnly: true})`。
 
 ### 方式二：按配置初始化
 
@@ -302,7 +341,7 @@ store := session.NewMemStore()
 或带 TTL：
 
 ```go
-store := session.NewMemStore(24 * time.Hour)
+store := session.NewMemStore(24 * 60 * 60)
 ```
 
 ---
@@ -315,7 +354,7 @@ store := session.NewMemStore(24 * time.Hour)
 - 简单持久化场景
 
 ```go
-store, err := session.NewFsStore("./data/session", 24*time.Hour)
+store, err := session.NewFsStore("./data/session", 24*60*60)
 if err != nil {
 	panic(err)
 }
@@ -346,7 +385,7 @@ if err != nil {
 	panic(err)
 }
 
-store, err := session.NewRedisStore(client, 24*time.Hour)
+store, err := session.NewRedisStore(client, 24*60*60)
 if err != nil {
 	panic(err)
 }
@@ -368,9 +407,10 @@ r.Use(session.Mw("token", store))
 
 ```go
 mw, err := session.Init(&session.Config{
-	Name:   "token",
-	Driver: "rdb",
-	TTL:    24 * time.Hour,
+	Name:       "token",
+	Driver:     "rdb",
+	TTL:        24 * 60 * 60,
+	HeaderOnly: true,
 	RDB: rdb.Config{
 		Host: "127.0.0.1",
 		Port: 6379,
@@ -481,7 +521,7 @@ import (
 func main() {
 	r := gin.Default()
 
-	store := session.NewMemStore(24 * time.Hour)
+	store := session.NewMemStore(24 * 60 * 60)
 	r.Use(session.Mw("token", store))
 
 	r.POST("/login", func(c *gin.Context) {
@@ -527,19 +567,161 @@ func main() {
 
 ---
 
+## OAuth2
+
+```go
+type Config struct {
+	ClientID               string
+	ClientSecret           string
+	RedirectURL            string
+	AuthURL                string
+	TokenURL               string
+	UserInfoURL            string
+	Scopes                 []string
+	AuthStyle              xoauth2.AuthStyle
+	CookieName             string
+	CookieSecret           string
+	CookieSecure           bool
+	StateTTL               int
+	SuccessURL             string
+	AllowInsecureEndpoints bool
+}
+```
+
+最小授权码登录：
+
+```go
+client, err := oauth2.New(&oauth2.Config{
+	ClientID:     "client-id",
+	ClientSecret: "client-secret",
+	RedirectURL:  "https://app.example.com/auth/oauth2/callback",
+	AuthURL:      "https://provider.example.com/oauth/authorize",
+	TokenURL:     "https://provider.example.com/oauth/token",
+	UserInfoURL:  "https://provider.example.com/oauth/userinfo",
+	Scopes:       []string{"profile", "email"},
+	CookieSecret: "至少 32 字节的独立随机密钥........",
+	SuccessURL:   "/",
+})
+if err != nil {
+	panic(err)
+}
+
+r.Use(session.Mw("token", session.NewMemStore()))
+r.GET("/auth/oauth2/login", client.LoginHandler())
+r.GET("/auth/oauth2/callback", client.SessionCallback())
+```
+
+内置行为：
+
+- Authorization Code + PKCE S256
+- HMAC 签名、带过期时间的 state Cookie
+- 常量时间 state 比较
+- Provider 错误与 Token Exchange 错误归类
+- UserInfo 响应限制为 1 MiB
+- `return_to` 只接受站内绝对路径，外部 URL 回退到 `SuccessURL`
+- HTTPS 回调自动把 state Cookie 标记为 `Secure`
+
+默认 Session 映射从 UserInfo 读取：
+
+- subject：`sub`、`id`
+- account：`preferred_username`、`login`、`username`、`email`、`name`
+- roles：`roles`、`groups`
+
+Provider claims 不符合该约定时传入自定义 `oauth2.SessionMapper`：
+
+```go
+r.GET("/auth/oauth2/callback", client.SessionCallback(
+	func(c *gin.Context, identity *oauth2.Identity, sess *session.Session) error {
+		sess.SetAccount(identity.UserInfo["email"].(string))
+		return nil
+	},
+))
+```
+
+只需要 Token、不创建 Session 时，使用 `Exchange`、`Authenticate` 或 `CallbackHandler`。
+
+## OIDC
+
+```go
+type Config struct {
+	IssuerURL           string
+	ClientID            string
+	ClientSecret        string
+	RedirectURL         string
+	Scopes              []string
+	CookieName          string
+	CookieSecret        string
+	CookieSecure        bool
+	StateTTL            int
+	SuccessURL          string
+	FetchUserInfo       bool
+	AllowInsecureIssuer bool
+}
+```
+
+最小接入：
+
+```go
+authenticator, err := oidc.New(context.Background(), &oidc.Config{
+	IssuerURL:     "https://accounts.example.com",
+	ClientID:      "client-id",
+	ClientSecret:  "client-secret",
+	RedirectURL:   "https://app.example.com/auth/oidc/callback",
+	CookieSecret:  "至少 32 字节的独立随机密钥........",
+	Scopes:        []string{"openid", "profile", "email"},
+	SuccessURL:    "/",
+	FetchUserInfo: true,
+})
+if err != nil {
+	panic(err)
+}
+
+r.Use(session.Mw("token", session.NewMemStore()))
+r.GET("/auth/oidc/login", authenticator.LoginHandler())
+r.GET("/auth/oidc/callback", authenticator.SessionCallback())
+```
+
+OIDC 在 OAuth2 流程上增加：
+
+- Provider Discovery
+- ID Token 签名、issuer、audience、有效期验证
+- nonce 验证
+- 可选 UserInfo 获取
+- UserInfo `sub` 与 ID Token `sub` 一致性校验
+
+默认 Session 映射优先读取已验证的 ID Token claims，并补充 UserInfo 中未重复的 claims。非标准 claims 使用自定义 `oidc.SessionMapper`。
+
+登录地址支持站内回跳：
+
+```text
+/auth/oidc/login?return_to=/settings
+```
+
+## OAuth2 / OIDC 安全约束
+
+- `CookieSecret` 至少 32 字节，且不得复用业务密钥
+- Provider endpoint 默认必须使用 HTTPS；HTTP 只允许 loopback
+- `AllowInsecureEndpoints`、`AllowInsecureIssuer` 只用于受控本地开发
+- `SessionCallback` 必须挂在 Session 中间件之后
+- Header-only Session 不影响 OAuth2/OIDC 的一次性 state Cookie；两者用途不同
+- 登录成功时 `SessionCallback` 会先轮换 Session，再写入身份
+
 ## 最佳实践
 
 - 简单服务间鉴权优先用 `apikey`
 - 用户登录态优先用 `session`
+- 通用第三方 Provider 用 `oauth2`
+- 支持 Discovery 和 ID Token 的 Provider 优先用 `oidc`
 - 单机开发可用内存存储
 - 生产环境优先 Redis 存储
 - Handler 层只做会话读取和返回
 - 业务层不要依赖 `gin.Context`
 - 角色名统一管理，避免到处写死
 - 登出时调用 `sess.Clear()`
-- 需要安全性时开启：
+- 浏览器 Cookie Session 需要开启：
   - `sess.SetSecure(true)`
   - `sess.SetHttpOnly(true)`
+- 纯 API 使用 `HeaderOnly: true`
 
 ---
 
@@ -552,6 +734,7 @@ func main() {
 - `mulan-rsp`：统一响应
 - `mulan-rdb`：Redis 客户端
 - `mulan-passwd`：密码加密与验证
+- `oauth2` / `oidc`：第三方登录与单点登录
 
 例如登录流程通常是：
 
@@ -566,12 +749,15 @@ func main() {
 
 ## 小结
 
-`mulan-auth` 的定位很清楚：
+`mulan-auth` 的能力边界：
 
 - `apikey`：轻量鉴权
 - `session`：完整登录态管理
+- `oauth2`：通用授权码登录
+- `oidc`：标准身份验证与 claims 映射
 
 如果你在做 Mulan 生态下的 HTTP 服务：
 
 - 外部或内部接口简单鉴权，用 `apikey`
 - 用户登录、权限控制、角色校验，用 `session`
+- 企业身份源优先用 `oidc`，非 OIDC Provider 再用 `oauth2`

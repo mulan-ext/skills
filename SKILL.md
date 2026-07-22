@@ -1,11 +1,11 @@
 ---
 name: mulan-skill
-description: Mulan Go 微服务框架总入口与最佳实践。当需要基于 Mulan 生态开发 Go 微服务时使用。涵盖：`mulan`、`mulan-web`、`mulan-rdb`、`mulan-req`、`mulan-rsp`、`mulan-auth`、`mulan-captcha`、`mulan-dbx`、`mulan-heartbeat`、`mulan-log`、`mulan-passwd`、`webx-ez`。
+description: Mulan Go 微服务框架总入口与最佳实践。当需要基于 Mulan 生态开发 Go 微服务时使用。涵盖：`mulan`、`mulan-web`、`mulan-rdb`、`mulan-req`、`mulan-rsp`、`mulan-auth`、`mulan-captcha`、`mulan-dbx`、`mulan-heartbeat`、`mulan-log`、`mulan-passwd`、`mulan-vault`、`webx-ez`。
 ---
 
 # Mulan 微服务框架
 
-Mulan 是一个 Go 微服务开发生态，采用 monorepo 结构。  
+Mulan 是一个由多个 Go 模块组成的微服务开发生态；本地通常以 sibling 仓库放在同一 workspace。
 本文件作为总入口，只放导航、组合建议和统一约定；具体 API 请直接查看各模块文档。
 
 ## 核心原则
@@ -40,8 +40,8 @@ HTTP 服务封装，基于 `gin`，内置：
 - `recovery`
 - `/health`
 - `/version`
-- `/metrics`
-- `pprof`
+- 可选 `/metrics`
+- 仅回环监听器可选 `/pprof`
 
 文档：`references/mulan-web.md`
 
@@ -82,7 +82,7 @@ Redis 封装，提供：
 
 ## 扩展模块
 
-- `mulan-auth`：认证扩展  
+- `mulan-auth`：认证扩展；提供 API Key、Session、OAuth2、OIDC
   文档：`references/mulan-auth.md`
 - `mulan-captcha`：验证码扩展  
   文档：`references/mulan-captcha.md`
@@ -94,6 +94,8 @@ Redis 封装，提供：
   文档：`references/mulan-log.md`
 - `mulan-passwd`：密码工具扩展  
   文档：`references/mulan-passwd.md`
+- `mulan-vault`：Vault AppRole 远程配置注入
+  文档：`references/mulan-vault.md`
 - `webx-ez`：项目模板  
   文档：`references/webx-ez.md`
 
@@ -108,6 +110,8 @@ Redis 封装，提供：
 5. `references/mulan-rdb.md`
 
 如果要接认证、验证码、日志、多数据库，再继续看对应扩展文档。
+
+如果配置由 Vault 托管，再看 `references/mulan-vault.md`；应用层只保留 `vault.Inject(meta.Name)`。
 
 ## 常见组合
 
@@ -124,6 +128,11 @@ Redis 封装，提供：
 ### Redis 接入
 
 - `mulan-rdb`
+
+### 远程配置注入
+
+- `mulan-vault`
+- `mulan`
 
 ### 常见完整组合
 
@@ -190,8 +199,9 @@ Redis 封装，提供：
 1. 不重复造轮子，先查 Mulan 生态是否已有能力
 2. HTTP 服务统一通过 `web.New(...)` 构建
 3. Redis 客户端统一通过 `rdb.New(...)` 创建
-4. 保持 Handler 薄、Biz 厚、Repo 专注数据访问
-5. 示例代码以对应模块文档为准，本页不重复展开
+4. Vault 业务逻辑留在 `mulan-vault`，应用启动层只调用 `vault.Inject(meta.Name)`
+5. 保持 Handler 薄、Biz 厚、Repo 专注数据访问
+6. 示例代码以对应模块文档为准，本页不重复展开
 
 ## 快速跳转
 
@@ -200,3 +210,5 @@ Redis 封装，提供：
 - 绑定请求参数：`references/mulan-req.md`
 - 返回统一响应：`references/mulan-rsp.md`
 - 创建 Redis 客户端：`references/mulan-rdb.md`
+- 注入 Vault 远程配置：`references/mulan-vault.md`
+- 采用当前项目模板：`references/webx-ez.md`

@@ -109,6 +109,15 @@ type Servicer interface {
 
 ## 主要 API
 
+### 回调类型
+
+```go
+type ActionFunc func(cmd *cobra.Command, args []string) error
+type PreInitFunc func(context.Context) error
+```
+
+`PreInitFunc` 在根命令执行前、配置加载完成后调用。
+
 ### 创建应用
 
 ```go
@@ -138,6 +147,7 @@ app := mulan.New(meta, config.Conf)
 ```go
 app.SetPreInit(f PreInitFunc) *App
 app.SetLogger(log *zap.Logger) *App
+app.SetVersionCmd(cmd *cobra.Command) *App
 app.AddService(srvs ...service.Servicer) *App
 app.AddCommand(cmd ...*cobra.Command) *App
 app.AddFlagSet(fs ...*pflag.FlagSet) *App
@@ -148,6 +158,7 @@ app.BindFlags() *App
 
 - `SetPreInit(...)`：设置启动前初始化逻辑
 - `SetLogger(...)`：设置自定义日志
+- `SetVersionCmd(...)`：替换已注册的内置 `version` 命令
 - `AddService(...)`：注册一个或多个服务
 - `AddCommand(...)`：添加自定义命令
 - `AddFlagSet(...)`：添加参数集
@@ -188,6 +199,7 @@ package main
 
 import (
     "context"
+    "errors"
     "fmt"
     "net/http"
     "time"
@@ -227,8 +239,11 @@ func NewWebService(cfg *WebConfig) *WebService {
 }
 
 func (w *WebService) Serve() error {
-    go w.server.ListenAndServe()
-    return nil
+    err := w.server.ListenAndServe()
+    if errors.Is(err, http.ErrServerClosed) {
+        return nil
+    }
+    return err
 }
 
 func (w *WebService) Shutdown(ctx context.Context) error {
@@ -288,7 +303,7 @@ app.AddService(webSrv, grpcSrv, jobSrv)
 
 ```go
 app := mulan.New(meta, config.Conf).
-    SetPreInit(func(ctx context.Context, cfg any) error {
+    SetPreInit(func(ctx context.Context) error {
         // 初始化数据库、缓存、依赖注入等
         return nil
     })
@@ -432,6 +447,20 @@ go run . v
 - Description
 
 如果没有显式传入 `Commit` 或 `BuildAt`，框架会尝试从构建信息里读取。
+
+需要自定义输出时，使用 `SetVersionCmd`；`AddCommand` 会拒绝同名的 `version` 命令。
+
+```go
+app.SetVersionCmd(&cobra.Command{
+    Use: "version",
+    RunE: func(cmd *cobra.Command, _ []string) error {
+        _, err := fmt.Fprintln(cmd.OutOrStdout(), meta.Version)
+        return err
+    },
+})
+```
+
+替换时框架会先移除默认命令，再注册新命令；`v` 别名需要由自定义命令自行声明。
 
 ---
 
